@@ -1,0 +1,10 @@
+# Only allow project sources and documentation. No recordings or local models.
+/*
+!/.gitignore
+!/README.md
+!/Podcast.cmd
+!/requirements.txt
+!/.audio/
+/.audio/*
+!/.audio/*.py
+!/.audio/Portable.cs
