@@ -26,7 +26,7 @@ def similar(x,selection,ref):
     if not .035<=r-l<=3:raise ValueError('نمونه باید بین ۰٫۰۳۵ تا ۳ ثانیه باشد.')
     hop=160
     frames=x[:len(x)//hop*hop].reshape(-1,hop)
-    levels=np.concatenate([frames[i:i+10000].std(1) for i in range(0,len(frames),10000)])
+    levels=np.concatenate([frames[i:i+2048].std(1) for i in range(0,len(frames),2048)])
     left,right=int(l*200),round(r*200)
     peak=levels[left:right].max()
     if peak<max(.0001,10**((ref-26)/20)):raise ValueError('نمونه خیلی آرام است. خود صدای علامت را انتخاب کنید.')
@@ -55,12 +55,19 @@ def similar(x,selection,ref):
     return dict(sorted(hits.items()))
 
 
-def scan(x,path,selection,post,check,cache_dir):
+def scan(x,path,selection,post,check,cache_dir,marks=None):
     analysis=studio.analyze(x)
     check()
     if analysis[0]<-80:raise ValueError('سطح صدا بسیار پایین است.')
     tones=similar(x,selection,analysis[0]) if selection else dict(snaps.whistles(x,analysis[0]))
     check()
+    if marks:
+        # A key press has no audio to mute. Prefer a nearby acoustic marker.
+        sounds=np.array(sorted(tones))
+        for t in marks:
+            i=sounds.searchsorted(t)
+            if not any(abs(t-s)<.5 for s in sounds[max(0,i-1):i+1]):tones[t]=(t,t)
+        tones=dict(sorted(tones.items()))
     post('markers',tones,analysis)
     if not tones:
         post('proposal',[],analysis[2],[],True)
@@ -73,9 +80,9 @@ def scan(x,path,selection,post,check,cache_dir):
     regions=LocalSpeech(cache_dir/(digest.hexdigest()+'.regions.json'),studio.speech_model)
     regions.checkpoint=check
     regions.progress=lambda *v:post('progress',*v)
-    def partial(cuts,pauses,notes):
+    def partial(cuts,pauses,notes,remaining):
         check()
-        post('proposal',list(cuts),list(pauses),list(notes),False)
+        post('proposal',list(cuts),list(pauses),list(notes),False,remaining)
     cuts,analysis,notes=snaps.auto_edit(x,[],analysis,studio.analyze,regions=regions,
                                        selected_tones=tones,partial=partial)
     pauses=list(analysis[2])

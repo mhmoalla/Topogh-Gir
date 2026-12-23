@@ -47,8 +47,11 @@ def balance_gaps(x, ref, gaps):
             continue
         # A low RMS alone cannot distinguish a breath from a quiet word.
         level = 20*np.log10(frames.std(1)+1e-10) - ref
-        power = abs(np.fft.rfft(frames*np.hanning(640)))**2
-        voiced = (power[:,2:11].sum(1) > .53*power[:,1:].sum(1)) & (level > -30)
+        voiced = np.empty(len(frames), dtype=bool)
+        for i in range(0,len(frames),256):
+            power = abs(np.fft.rfft(frames[i:i+256]*np.hanning(640)))**2
+            voiced[i:i+len(power)] = power[:,2:11].sum(1) > .53*power[:,1:].sum(1)
+        voiced &= level > -30
         sustained = np.convolve(voiced.astype(int),np.ones(4),'same') >= 2
         protect = np.convolve(sustained.astype(int),np.ones(11),'same') > 0
         # Leave room for consonants at either boundary. Avoid short dips.
@@ -63,35 +66,50 @@ def balance_gaps(x, ref, gaps):
         window = np.hanning(11)
         gain = np.convolve(gain,window/window.sum(),'same')
         # Anchor both ends at unity even when a vowel spans a boundary.
-        db = np.interp(np.arange(len(part)),np.r_[0,np.arange(len(gain))*640+320,len(part)-1],
-                       np.r_[0,gain,0])
-        part *= 10**(db/20)
+        centers = np.r_[0,np.arange(len(gain))*640+320,len(part)-1]
+        values = np.r_[0,gain,0]
+        for j in range(0,len(part),640*128):
+            end=min(j+640*128,len(part))
+            db=np.interp(np.arange(j,end),centers,values)
+            part[j:end] *= 10**(db/20)
     return count
 
 
-def dynamics(x, ref, gaps, stats=None):
+def dynamics(x, ref, gaps, stats=None, output=None, progress=None):
     count = balance_gaps(x, ref, gaps)
     if stats is not None:
         stats['softened'] = count
     # Keep the lower frication band intact. Only strong, bright consonants
     # need a small correction, even when they dominate the entire frame.
     count=0
+    taps=np.arange(-24,25)
+    kernel=np.sinc(2*5500/32000*taps)*np.hanning(49)
+    kernel/=kernel.sum()
+    window=np.hanning(640)
     for i in range(0,len(x),640*1500):
+        if progress:progress(.2+.18*i/len(x))
         z=x[i:i+640*1500]
+        if output is not None:z=np.array(z)
         a=z[:len(z)//640*640].reshape(-1,640)
         if not len(a):
+            if output is not None:z.tofile(output)
             continue
-        p=abs(np.fft.rfft(a*np.hanning(640)))**2
-        high=p[:,110:260].sum(1)
-        ratio=high/(p.sum(1)+1e-14)
+        ratio=np.empty(len(a))
+        for j in range(0,len(a),192):
+            p=abs(np.fft.rfft(a[j:j+192]*window))**2
+            ratio[j:j+len(p)]=p[:,110:260].sum(1)/(p.sum(1)+1e-14)
         level=20*np.log10(a.std(1)+1e-9)
         reduction=np.clip((ratio-.38)*3,0,1.2)*np.clip((level-ref+12)/8,0,1)
         count+=int((reduction>.1).sum())
-        gain=10**(-np.interp(np.arange(len(z)),np.arange(len(a))*640+320,reduction)/20)
-        taps=np.arange(-24,25)
-        kernel=np.sinc(2*5500/32000*taps)*np.hanning(49)
-        low=np.convolve(np.pad(z,24,mode='edge'),kernel/kernel.sum(),'valid')
-        z[:]=low+(z-low)*gain
+        # Keep the original 30-second interpolation and filter boundaries.
+        centers=np.arange(len(a))*640+320
+        padded=np.pad(z,24,mode='edge')
+        for j in range(0,len(z),640*128):
+            end=min(len(z),j+640*128)
+            gain=10**(-np.interp(np.arange(j,end),centers,reduction)/20)
+            low=np.convolve(padded[j:end+48],kernel,'valid')
+            z[j:end]=low+(z[j:end]-low)*gain
+        if output is not None:z.tofile(output)
     return count*.02
 
 
@@ -108,7 +126,7 @@ def filters(ref, variant):
 def quiet_clicks(x, ref):
     """Fade isolated spikes into the surrounding room tone, preserving timing."""
     blocks=x[:len(x)//160*160].reshape(-1,160)
-    rms=np.concatenate([blocks[i:i+20000].std(1) for i in range(0,len(blocks),20000)])
+    rms=np.concatenate([blocks[i:i+2048].std(1) for i in range(0,len(blocks),2048)])
     scale=10**(ref/20)
     times=[]
     for i in np.flatnonzero(rms>scale*.035):
@@ -127,27 +145,33 @@ def quiet_clicks(x, ref):
 
 def shape_peaks(src,dest,rate,gain,ceiling):
     """Apply one continuous gain curve to both polarities without clipping."""
-    x=np.memmap(src,dtype='<f4',mode='r')
     step=round(rate*.001)
-    stride=step*20000
-    peaks=np.concatenate([np.maximum.reduceat(np.abs(x[i:i+stride]),
-                          np.arange(0,min(stride,len(x)-i),step))
-                          for i in range(0,len(x),stride)])
+    blocks=2048
+    stride=step*blocks
+    length=src.stat().st_size//4
+    peaks=np.empty((length+step-1)//step,dtype='f')
+    with src.open('rb') as f:
+        for i in range(0,length,stride):
+            data=np.fromfile(f,dtype='<f4',count=stride)
+            peaks[i//step:i//step+blocks]=np.maximum.reduceat(np.abs(data),np.arange(0,len(data),step))
     # Smooth asymptote in dB. Even the tallest peaks keep distinct levels.
     over=20*np.log10(np.maximum(peaks.astype(float),1e-10))+gain-ceiling
     reduction=1.65*np.logaddexp(0,over/1.65)
+    del peaks,over
     # Cover each entire block through interpolation and 10 ms smoothing.
     held=np.lib.stride_tricks.sliding_window_view(np.pad(reduction,6,mode='edge'),13).max(1)
+    del reduction
     decay=np.exp(-.001/.055)
     for i in range(1,len(held)):
         held[i]=max(held[i],held[i-1]*decay)
     window=np.hanning(11)
     curve=np.convolve(np.pad(held,5,mode='edge'),window/window.sum(),'valid')
     scales=10**((gain-curve)/20)
-    with dest.open('wb') as f:
-        for i in range(0,len(x),step*20000):
-            part=x[i:i+step*20000]
+    del held,curve
+    with src.open('rb') as source,dest.open('wb') as f:
+        for i in range(0,length,stride):
+            part=np.fromfile(source,dtype='<f4',count=stride)
             k=i//step
-            local=scales[max(0,k-1):k+20001]
+            local=scales[max(0,k-1):k+blocks+1]
             at=(np.arange(len(local))-min(k,1)+.5)*step
             (part*np.interp(np.arange(len(part)),at,local)).astype('<f4').tofile(f)

@@ -2,11 +2,12 @@ import numpy as np
 def features(x):
  edges=np.unique(np.round(np.geomspace(4,240,32)).astype(int))
  result=[]
- for i in range(0,len(x)-1280,320*2000):
-  a=np.lib.stride_tricks.sliding_window_view(x[i:i+320*2000+960],1280)[::320]
+ for i in range(0,len(x)-1280,320*128):
+  a=np.lib.stride_tricks.sliding_window_view(x[i:i+320*128+960],1280)[::320]
   p=abs(np.fft.rfft(a*np.hanning(1280)))**2
   result.append(np.log(np.add.reduceat(p,edges,axis=1)[:,:-1]+1e-10))
  z=np.vstack(result)
+ del result
  z-=z.mean(1,keepdims=True)
  z-=z.mean(0)
  cov=z.T@z/len(z)

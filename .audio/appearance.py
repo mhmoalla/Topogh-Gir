@@ -97,7 +97,7 @@ def shortcut_hint(widget,text):
         popup=tk.Toplevel(widget)
         popup.withdraw()
         popup.overrideredirect(True)
-        tk.Label(popup,text=text,bg=INK,fg=BG,font=('Segoe UI',10,'bold'),padx=9,pady=4).pack()
+        tk.Label(popup,text=text() if callable(text) else text,bg=INK,fg=BG,font=('Segoe UI',10,'bold'),padx=9,pady=4).pack()
         popup.geometry(f'+{widget.winfo_rootx()}+{widget.winfo_rooty()+widget.winfo_height()+3}')
         popup.deiconify()
     def enter(event):
@@ -107,3 +107,15 @@ def shortcut_hint(widget,text):
     widget.bind('<Enter>',enter,add='+')
     for sequence in ('<Leave>','<ButtonPress>','<Unmap>'):
         widget.bind(sequence,hide,add='+')
+
+
+def wave_points(start,mid,heights):
+    # One flat coordinate list avoids thousands of Python tuples per Tk frame.
+    import numpy as np
+    n=len(heights)
+    points=np.empty((2*n,2))
+    points[:n,0]=np.arange(start,start+n)
+    points[n:,0]=points[n-1::-1,0]
+    points[:n,1]=mid-heights
+    points[n:,1]=mid+heights[::-1]
+    return points.ravel().tolist()

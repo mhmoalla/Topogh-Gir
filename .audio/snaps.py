@@ -13,8 +13,8 @@ def whistles(x, ref):
     hop=RATE//100
     window=np.hanning(2*hop)
     rows=[]
-    for offset in range(0,len(x)-hop,2000*hop):
-        part=x[offset:offset+2001*hop]
+    for offset in range(0,len(x)-hop,256*hop):
+        part=x[offset:offset+257*hop]
         if len(part)<2*hop:
             break
         frames=np.lib.stride_tricks.sliding_window_view(part,2*hop)[::hop]
@@ -403,8 +403,10 @@ def auto_edit(x, words, analysis, analyze, read=None, audit=None, regions=None, 
     # Multiple whistles in one silence surround only one rejected take.
     # Keep the last whistle so the following speech window starts after it.
     grouped = [hits[0]]
+    groups={t:[t] for t in hits}
     for t in hits[1:]:
         if len(grouped)>1 and any(a<=grouped[-1]<t<=b for a,b in analysis[1]):
+            groups[t].extend(groups[grouped[-1]])
             grouped[-1]=t
         else:
             grouped.append(t)
@@ -423,7 +425,7 @@ def auto_edit(x, words, analysis, analyze, read=None, audit=None, regions=None, 
             # Give the editor immediate acoustic candidates while ASR runs.
             quick,_=marked_cuts(x,[],analysis[1],hits,
                 contexts={t:([],8) for t in pending},feature_cache=feature_cache)
-            partial(quick,analysis[2],[])
+            partial(quick,analysis[2],[],frozenset(tones))
         for radius in (8,15,30):
             if not pending:
                 break
@@ -434,8 +436,10 @@ def auto_edit(x, words, analysis, analyze, read=None, audit=None, regions=None, 
             for t in pending:
                 contexts[t]=(local,radius)
             cuts,review=marked_cuts(x,[],analysis[1],hits,contexts=contexts,feature_cache=feature_cache)
-            if partial:partial(cuts,analysis[2],review)
             pending=[t for t in pending if not any(l<=t<=r for l,r in cuts)]
+            if partial and pending and radius<30:
+                remaining=frozenset(mark for t in pending for mark in groups[t])
+                partial(cuts,analysis[2],review,remaining)
         notes.append(f'مدت صدای تازه پردازش‌شده با Whisper در این اجرا {regions.seconds:.2f} ثانیه')
     return cuts, analysis, notes+review
 

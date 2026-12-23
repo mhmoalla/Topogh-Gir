@@ -35,19 +35,22 @@ def prepare(raw,path,tones,progress,analysis=None):
     progress(.14)
     clicks=quiet_clicks(x,ref)
     progress(.2)
-    dynamics(x,ref,gaps)
-    progress(.39)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         source=Path(tmp)/'balanced.raw'
-        x.tofile(source)
+        with source.open('wb') as output:
+            dynamics(x,ref,gaps,output=output,progress=progress)
+        progress(.39)
         del x
         chain=studio.shaping_chain(filters(ref,2).rpartition(',loudnorm=')[0])
         studio.track_ffmpeg([studio.ff,'-v','error','-f','f32le','-ar',str(rate),'-ac','1',
             '-i',str(source),'-af',chain,'-f','f32le',str(path)],seconds,lambda f:progress(.4+.56*f))
-    y=np.memmap(path,dtype='<f',mode='r')
-    if abs(len(y)-seconds*studio.OUT)>3:raise ValueError('Unexpected processing delay')
-    frames=y[:len(y)//882*882].reshape(-1,882)
-    levels=np.concatenate([frames[i:i+2000].std(axis=1) for i in range(0,len(frames),2000)])
+    length=path.stat().st_size//4
+    if abs(length-seconds*studio.OUT)>3:raise ValueError('Unexpected processing delay')
+    levels=np.empty(length//882,dtype='f')
+    with path.open('rb') as f:
+        for i in range(0,len(levels),256):
+            data=np.fromfile(f,dtype='<f',count=min(256,len(levels)-i)*882)
+            levels[i:i+256]=data.reshape(-1,882).std(axis=1)
     gain=monitor_gain(20*np.log10(np.percentile(levels,90)+1e-10))
     progress(1.)
     return path,ref,checks,clicks,warnings,gain

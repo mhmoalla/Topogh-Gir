@@ -60,7 +60,7 @@ class LocalSpeech:
                     self.seconds+=b-a
                 print('Whisper windows',pos+len(group),'/',len(missing),flush=True)
                 segments,_=batch.transcribe(np.concatenate(audio),language='fa',beam_size=1,
-                    word_timestamps=True,temperature=0,clip_timestamps=clips,batch_size=4)
+                    word_timestamps=True,temperature=0,clip_timestamps=clips,batch_size=2)
                 words=[w for seg in segments for w in seg.words]
                 for (a,b),clip in zip(group,clips):
                     origin=clip['start']

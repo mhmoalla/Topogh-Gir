@@ -38,13 +38,15 @@ def runs(mask):
  return np.flatnonzero(np.diff(np.r_[False,mask,False].astype(int))).reshape(-1,2)/50
 def analyze(x):
  levels=[]; ratios=[]
- for i in range(0,len(x),640*2000):
-  a=x[i:i+640*2000]
+ window=np.hanning(640)
+ for i in range(0,len(x),640*256):
+  a=x[i:i+640*256]
   a=a[:len(a)//640*640].reshape(-1,640)
-  levels.extend(20*np.log10(a.std(1)+1e-9))
-  p=abs(np.fft.rfft(a*np.hanning(640)))**2
-  ratios.extend(p[:,2:7].sum(1)/(p[:,2:].sum(1)+1e-12))
- db=np.array(levels)
+  levels.append(20*np.log10(a.std(1)+1e-9))
+  p=abs(np.fft.rfft(a*window))**2
+  ratios.append(p[:,2:7].sum(1)/(p[:,2:].sum(1)+1e-12))
+ db=np.concatenate(levels)
+ ratios=np.concatenate(ratios)
  ref=np.percentile(db,90)
  quiet=db<ref-16
  gaps=runs(np.convolve(quiet.astype(float),np.ones(7)/7,'same')>.55)

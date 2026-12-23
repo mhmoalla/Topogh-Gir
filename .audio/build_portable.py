@@ -6,7 +6,7 @@ win=Path(os.environ['WINDIR'])
 full='--full' in sys.argv
 voice='--voice' in sys.argv
 if full and voice: raise SystemExit('Voice is a Light build')
-out=src.parent/('Podcast-Light-Voice.exe' if voice else 'Podcast-full.exe' if full else 'Podcast-Light-v10.4.exe')
+out=src.parent/('Podcast-Light-Voice.exe' if voice else 'Podcast-full.exe' if full else 'Podcast-Light-v10.10.exe')
 compiler=win/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 if full: model=next((Path.home()/'.cache/huggingface/hub/models--Systran--faster-whisper-small/snapshots').glob('*/model.bin')).parent
 subprocess.run([compiler,'/codepage:65001','/nologo','/target:winexe','/platform:x64','/optimize+',
@@ -20,7 +20,7 @@ with zipfile.ZipFile(out,'a',compression=zipfile.ZIP_DEFLATED,compresslevel=1) a
             if set(rel.parts).intersection(('__pycache__',*exclude)) or p.suffix=='.pyc' or not p.is_file():
                 continue
             z.write(p,Path(prefix)/rel)
-    for name in ['interface','studio','match','snaps','local_speech','review_times','narration','check_runtime','audition','listening','timeline','recognition','transport','monitor_audio','appearance','prerequisites']:
+    for name in ['interface','studio','match','snaps','local_speech','review_times','narration','check_runtime','audition','listening','timeline','recognition','transport','monitor_audio','recorder','shortcuts','appearance','prerequisites']:
         if voice and name in ('match','snaps','local_speech','review_times'): continue
         z.write(src/(name+'.py'),name+'.py')
     if full:

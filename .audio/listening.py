@@ -12,7 +12,7 @@ import winsound
 import numpy as np
 import studio
 
-from appearance import BG, INK, TEAL, GOLD, RED, GRID, PANEL, MUTED
+from appearance import wave_points, BG, INK, TEAL, GOLD, RED, GRID, PANEL, MUTED
 
 
 def stamp(t):
@@ -40,17 +40,39 @@ def mapping(t,spans):
     return max(0,t-removed)
 
 
+WAITING=MUTED
+PAUSE='#92a5e8'
+RESOLVED='#73f49a'
+
+
+def marker_colors(data,approved):
+    pending=data.get('pending',())
+    inferred=data['inferred']
+    colors={}
+    for t in data['hits']:
+        span=next(((a,b) for a,b in data['cuts'] if a<=t<=b),None)
+        if t in pending:color=WAITING
+        elif span:
+            uncertain=any(span[0]<=p<=span[1] for p in inferred)
+            color=GOLD if uncertain and span not in approved else RESOLVED
+        else:color=RESOLVED if (t,t) in approved else GOLD
+        colors[t]=color
+    return colors
+
+
 def rows(data):
     spans=data['cuts']+data['pauses']
     items=[]
+    pending=data.get('pending',())
     for i,(a,b,k) in enumerate(merged([(a,b,1) for a,b in data['cuts']]+[(a,b,0) for a,b in data['pauses']])):
         check=any(a<=t<=b for t in data['inferred'])
         count=sum(a<=t<=b for t in data['hits'])
         kind='بر اساس مکث' if check else ('چند برداشت' if count>1 else 'برش' if k else 'مکث')
+        if k and any(a<=t<=b for t in pending):kind,check='در حال بررسی',False
         items.append((a,b,mapping(a,spans),kind,i,check))
     for t in data['hits']:
         if not any(a<=t<=b for a,b in data['cuts']):
-            items.append((t,t,mapping(t,spans),'بررسی',None,True))
+            items.append((t,t,mapping(t,spans),'در حال بررسی' if t in pending else 'بررسی',None,t not in pending))
     return sorted(items)
 
 
@@ -260,10 +282,45 @@ class Review:
     def wave(self,c,w,h,top,start,span,color):
         mid=(top+h)/2
         peaks=self.envelope(w,start,span)*((h-top)*.46)
-        points=[(i,mid-v) for i,v in enumerate(peaks)]
-        points.extend((i,mid+peaks[i]) for i in reversed(range(w)))
+        points=wave_points(0,mid,peaks)
         c.create_polygon(points,fill=color,outline='')
         c.create_line(0,mid,w,mid,fill=color)
+
+    def hatch_box(self,left,right,height,color):
+        # Clip each diagonal band to the box, leaving the waveform above it.
+        left=max(0,left)
+        right=min(self.canvas.winfo_width(),right)
+        if right<=left or height<=26:return
+        items=[self.canvas.create_polygon(0,0,0,0,0,0,fill=color,outline='',tags='hatch')
+               for _ in range(math.ceil((right-left+(height-26)*.55)/24)+2)]
+        self.hatches.append((left,right,height,items))
+
+    def animate_hatches(self,force=False):
+        if not getattr(self,'hatches',None):return
+        now=time.monotonic()
+        if not force and (now<self.next_hatch or not self.canvas.winfo_ismapped()):return
+        self.next_hatch=now+.08
+        phase=(now*12)%24
+        for l,r,h,items in self.hatches:
+            # Diagonal coordinates are x + .55 * (y - 26).
+            depth=(h-26)*.55
+            for i,item in enumerate(items):
+                start=l+phase+(i-1)*24
+                end=start+8
+                if end<=l or start>=r+depth:
+                    self.canvas.coords(item,0,0,0,0,0,0)
+                    continue
+                points=[]
+                for d in (max(l,start),min(r+depth,end)):
+                    x=min(r,d)
+                    y=26+(d-x)/.55
+                    points.extend((x,y))
+                if start<r<end:points[2:2]=[r,26]
+                for d in (min(r+depth,end),max(l,start)):
+                    x=max(l,d-depth)
+                    points.extend((x,26+(d-x)/.55))
+                if start<l+depth<end:points[-2:-2]=[l,h]
+                self.canvas.coords(item,*points)
 
     def draw(self):
         if self.samples is None:return
@@ -271,14 +328,19 @@ class Review:
         w,h=c.winfo_width(),c.winfo_height()
         if w<4:return
         c.delete('all')
+        self.hatches=[]
         self.scroll.set(self.left/self.duration,(self.left+self.span)/self.duration)
         o=self.over
         ow=o.winfo_width()
-        o.delete('all')
         if ow>3:
-            self.wave(o,ow,38,0,0,self.duration,'#629d9e')
-            for a,b,k in self.cuts:o.create_rectangle(a/self.duration*ow,1,b/self.duration*ow,37,fill='#94475e',outline='')
-            o.create_rectangle(self.left*ow/self.duration,1,(self.left+self.span)*ow/self.duration,37,outline=GOLD,width=2)
+            overview=(id(self.peaks),ow,tuple(self.cuts))
+            if getattr(self,'_overview',None)!=overview:
+                o.delete('all')
+                self.wave(o,ow,38,0,0,self.duration,'#629d9e')
+                for a,b,k in self.cuts:o.create_rectangle(a/self.duration*ow,1,b/self.duration*ow,37,fill='#94475e' if k else '#515f91',outline='')
+                self._overview=overview
+            o.delete('viewport')
+            o.create_rectangle(self.left*ow/self.duration,1,(self.left+self.span)*ow/self.duration,37,outline=GOLD,width=2,tags='viewport')
         step=next((v for v in (.01,.02,.05,.1,.2,.5,1,2,5,10,15,30,60,120,300,600,1800,3600) if v*w/self.span>=90),7200)
         c.create_rectangle(0,0,w,22,fill=PANEL,outline='')
         for y in (.25,.5,.75):
@@ -288,32 +350,50 @@ class Review:
             c.create_line(x,20,x,h,fill=GRID)
             c.create_text(x+4,11,text=stamp(n*step),anchor='w',fill=MUTED,font=('Consolas',9))
         mid=(h+24)/2
-        peaks=self.envelope(w,self.left,self.span)*max(0,h-24)*.46
+        viewport=(id(self.peaks),w,h,self.left,self.span)
+        if getattr(self,'_view_key',None)!=viewport:
+            self._view_peaks=self.envelope(w,self.left,self.span)*max(0,h-24)*.46
+            self._view_key=viewport
+        peaks=self._view_peaks
         def segment(l,r,color):
             start,end=max(0,int(l)),min(w,math.ceil(r)+1)
             if start>=end:return
-            points=[(i,mid-peaks[i]) for i in range(start,end)]
-            points.extend((i,mid+peaks[i]) for i in range(end-1,start-1,-1))
+            points=wave_points(start,mid,peaks[start:end])
             c.create_polygon(points,fill=color,outline='')
             c.create_line(start,mid,end,mid,fill=color)
+        pending=self.data.get('pending',())
+        # A marker may not have a candidate cut yet. Show a narrow pattern
+        # around it without implying that the underlying speech will be cut.
+        for t in pending:
+            if self.left<=t<=self.left+self.span and not any(a<=t<=b for a,b,_ in self.cuts):
+                x=self.x(t)
+                self.hatch_box(x-14,x+14,h,'#222737')
         segment(0,w,TEAL)
         for i,(a,b,k) in enumerate(self.cuts):
             if i==self.selected and self.range:a,b=self.range
             if a>self.left+self.span or b<self.left:continue
             l,r=self.x(a),self.x(b)
-            c.create_rectangle(l,23,r,h,fill='#512739' if i==self.selected else '#391f30',outline='')
-            segment(l,r,RED if i==self.selected else '#d76c82')
-            c.create_rectangle(l,23,r,26,fill=RED,outline='')
+            edge=RED if k else PAUSE
+            selected=i==self.selected
+            bg=('#512739' if selected else '#391f30') if k else ('#303d65' if selected else '#202943')
+            c.create_rectangle(l,23,r,h,fill=bg,outline='',tags='cut' if k else 'pause')
+            if any(a<=t<=b for t in pending):
+                self.hatch_box(l,r,h,('#65384c' if selected else '#4f2d40') if k else ('#43547e' if selected else '#313e60'))
+            segment(l,r,edge if selected else ('#d76c82' if k else '#798fcd'))
+            c.create_rectangle(l,23,r,26,fill=edge,outline='')
             for pos in (l,r):
-                c.create_line(pos,22,pos,h,fill=RED,width=2)
+                c.create_line(pos,22,pos,h,fill=edge,width=2)
+        self.animate_hatches(force=True)
         for t in self.data['hits']:
             if self.left<=t<=self.left+self.span:
                 x=self.x(t)
-                c.create_line(x,21,x,h,fill=GOLD,dash=(4,4))
-                c.create_polygon(x-6,21,x+6,21,x,30,fill=GOLD)
+                color=getattr(self,'marker_colors',{}).get(t,GOLD)
+                dash=(4,4) if color==WAITING else ()
+                c.create_line(x,21,x,h,fill=color,dash=dash,width=2 if color==GOLD else 1,tags='marker')
+                c.create_polygon(x-6,21,x+6,21,x,30,fill=color,tags='marker')
         if self.range:
             a,b=self.range
-            color=RED if self.selected is not None else '#58baff'
+            color=(RED if self.cuts[self.selected][2] else PAUSE) if self.selected is not None else '#58baff'
             l,r=self.x(a),self.x(b)
             if self.selected is None:
                 c.create_rectangle(l,23,r,h,fill='#172e51',outline='')
@@ -343,6 +423,7 @@ class Review:
         tree=self.tree
         tree.delete(*tree.get_children())
         data=dict(self.data,cuts=[(a,b) for a,b,k in self.cuts if k],pauses=[(a,b) for a,b,k in self.cuts if not k])
+        self.marker_colors=marker_colors(data,self.approved)
         self.items=rows(data)
         for n,(a,b,t,kind,i,check) in enumerate(self.items):
             approved=(a,b) in self.approved
@@ -380,6 +461,7 @@ class Review:
         if self.range and self.selected is None:return
         if self.range:key=self.range
         else:key=(self.cursor,self.cursor)
+        if any(key[0]<=t<=key[1] for t in self.data.get('pending',())):return
         if key in self.approved:self.approved.remove(key)
         else:self.approved.add(key)
         self.refresh()

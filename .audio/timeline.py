@@ -14,6 +14,8 @@ import numpy as np
 from listening import Review, stamp, merged, BG, INK, TEAL, GOLD, RED, mapping
 from transport import Player
 import recognition
+import recorder
+import shortcuts
 import monitor_audio
 import prerequisites
 from appearance import install, button, welcome, PANEL, SURFACE, TRACK, MUTED, ACCENT
@@ -34,27 +36,30 @@ def worker(events,generation,cancel,src,raw,decode,reference,mode,lock):
             sp.run([studio.ff,'-v','error','-i',str(src),'-vn','-ar',str(studio.R),'-ac','1',
                     '-f','f32le',str(raw)],check=True,creationflags=sp.CREATE_NO_WINDOW)
         check()
-        x=np.memmap(raw,dtype='<f',mode='c')
+        x=np.memmap(raw,dtype='<f',mode='c' if mode=='auto' else 'r')
         if len(x)<studio.R:raise ValueError('مدت فایل باید حداقل یک ثانیه باشد.')
         if decode:
-            peaks=[]
-            for j in range(0,len(x),256*8192):
+            peaks=np.empty((len(x)+255)//256,dtype='f')
+            for j in range(0,len(x),256*1024):
                 check()
-                block=x[j:j+256*8192]
-                peaks.append(np.maximum.reduceat(np.abs(block),np.arange(0,len(block),256)))
-            post('wave',np.concatenate(peaks))
+                block=x[j:j+256*1024]
+                peaks[j//256:j//256+1024]=np.maximum.reduceat(np.abs(block),np.arange(0,len(block),256))
+            post('wave',peaks)
+        marks={t:(t,t) for t in recorder.read_marks(src) if 0<t<len(x)/studio.R}
         if mode=='manual':
+            post('bookmarks',list(marks))
             post('proposal',[],[],[],True)
             return
         if mode=='fast':
             analysis=studio.analyze(x)
             post('markers',{},analysis)
+            post('bookmarks',list(marks))
             post('proposal',[],analysis[2],[],True)
             return
         with lock:
             check()
             cache=raw.parent if (studio.home/'model').is_dir() or not os.access(studio.home,os.W_OK) else studio.home
-            recognition.scan(x,src,reference,post,check,cache)
+            recognition.scan(x,src,reference,post,check,cache,marks)
     except Cancelled:
         pass
     except Exception as exc:
@@ -107,7 +112,7 @@ class Editor(Review):
         self.can_open=not self.missing.intersection({'numpy','ffmpeg'})
         self.can_auto=self.can_open and not self.missing.intersection({'whisper','model'})
         self.win=root
-        root.title('تدوین پادکست    •    ۱۰٫۴')
+        root.title('تدوین پادکست    •    ۱۰٫۱۰')
         root.configure(bg=BG,padx=16,pady=12)
         root.geometry(f'{min(1180,root.winfo_screenwidth()-36)}x{min(790,root.winfo_screenheight()-95)}')
         root.minsize(820,570)
@@ -147,11 +152,17 @@ class Editor(Review):
             t=tk.Label(frame,text=title,bg=BG,fg=color,font=font,anchor='e')
             t.pack(side=side,padx=5)
             return t
-        top=row(root)
+        self.keys=shortcuts.load()
+        self.top=top=row(root)
         tk.Label(top,image=root.logo,bg=BG).pack(side='right',padx=(8,0))
         self.welcome=welcome(root,self.choose)
         self.welcome.pack(fill='both',expand=True,pady=(14,4))
         self.open_btn=button(top,'انتخاب فایل',self.choose,True)
+        self.recording=False
+        self.record_folder=Path.home()/'Music'/'Podcast'
+        self.microphone=None
+        self.record_btn=button(top,'●  ضبط',self.record)
+        self.record_btn.config(fg=RED,state='normal' if self.can_open else 'disabled')
         self.name=label(top,'تدوین پادکست',INK,font=('Tahoma',11,'bold'))
         self.name.pack_forget()
         self.output_tools=tk.Frame(top,bg=BG)
@@ -179,7 +190,8 @@ class Editor(Review):
         menu.add_separator()
         menu.add_command(label='پخش صدای خام از نشانگر',command=lambda:self.play('raw'))
         menu.add_command(label='بازگشت به تشخیص سوت',command=lambda:self.set_reference(None))
-        menu.add_command(label='راهنمای میانبرها',command=self.help)
+        menu.add_command(label='تنظیم میان‌برها',command=self.configure_keys)
+        menu.add_command(label='راهنما',command=self.help)
         menu.add_command(label='پیش‌نیازها و لینک دریافت',command=self.tools)
         if not self.can_auto:
             for i in (0,5):menu.entryconfigure(i,state='disabled')
@@ -225,8 +237,9 @@ class Editor(Review):
         self.template=button(edits,'نمونهٔ علامت',self.use_selection)
         self.undo_btn=button(edits,'واگرد',lambda:self.undo(False))
         self.redo_btn=button(edits,'انجام دوباره',lambda:self.undo(True))
-        self.legend=label(edits,'قرمز  حذف    •    زرد  علامت',GOLD,'left')
-        self.info=label(row(),'برای انتخاب محدوده روی موج بکشید.',MUTED)
+        hints=row()
+        self.legend=label(hints,'',MUTED,'left',('Tahoma',9))
+        self.info=label(hints,'برای انتخاب محدوده روی موج بکشید.',MUTED)
         self.controls=[self.toggle,self.listen,self.follow_btn,self.template,self.add,self.keep,self.undo_btn,self.redo_btn,self.save]
         strip=row()
         label(strip,'بازبینی برش‌ها',INK,font=('Tahoma',11,'bold'))
@@ -254,7 +267,6 @@ class Editor(Review):
         tree.pack(fill='both',expand=True)
         tree.bind('<<TreeviewSelect>>',self.pick)
         tree.bind('<Double-1>',lambda e:self.play('join'))
-        tree.bind('<Return>',lambda e:self.approve())
         c.bind('<Configure>',lambda e:self.draw())
         c.bind('<Button-1>',self.press)
         c.bind('<B1-Motion>',self.move)
@@ -263,13 +275,6 @@ class Editor(Review):
         self.over.bind('<Button-1>',self.over_start)
         self.over.bind('<B1-Motion>',self.over_move)
         self.over.bind('<ButtonRelease-1>',lambda e:setattr(self,'over_grab',None))
-        root.bind('<Control-z>',lambda e:self.undo(False))
-        root.bind('<Control-y>',lambda e:self.undo(True))
-        root.bind('<Control-o>',lambda e:self.choose())
-        root.bind('<Control-s>',lambda e:self.commit())
-        root.bind('<Escape>',lambda e:self.clear())
-        root.bind('<Delete>',lambda e:self.apply())
-        root.bind('<space>',self.space)
         # Route transport keys before the tree, button and combobox class bindings.
         root.bind_class('PodcastKeys','<KeyPress>',self.transport_key)
         def attach_keys(widget):
@@ -281,14 +286,14 @@ class Editor(Review):
         root.bind_class('PodcastKeys','<KeyRelease>',lambda e:self.held.discard(e.keycode))
         root.bind('<FocusOut>',lambda e:self.held.clear() if e.widget is root else None,add='+')
         from appearance import shortcut_hint
-        for widget,hint in ((self.open_btn,'Ctrl + O'),(self.save,'Ctrl + S'),(self.toggle,'Space'),
-                (self.listen,'C'),(zoom_in,'= / +'),(zoom_out,'-'),(self.follow_btn,'F'),
-                (self.add,'Delete'),(self.keep,'R'),(self.template,'M'),(self.undo_btn,'Ctrl + Z'),
-                (self.redo_btn,'Ctrl + Y'),(check_btn,'B'),(speed,'↑  ↓'),(options,'F2')):
-            shortcut_hint(widget,hint)
         self.check_btn=check_btn
-        root.bind('<Home>',lambda e:self.view(0,self.span))
-        root.bind('<End>',lambda e:self.view(self.duration-self.span,self.span))
+        for widget,key in ((self.record_btn,'record'),(self.open_btn,'open'),(self.save,'save'),(self.toggle,'play'),
+                (self.listen,'join'),(zoom_in,'in'),(zoom_out,'out'),(self.follow_btn,'locate'),
+                (self.add,'delete'),(self.keep,'restore'),(self.template,'template'),(self.undo_btn,'undo'),
+                (self.redo_btn,'redo'),(check_btn,'filter'),(options,'options')):
+            shortcut_hint(widget,lambda k=key:self.keys[k])
+        shortcut_hint(speed,lambda:self.keys['faster']+' / '+self.keys['slower'])
+        self.listen.config(text='شنیدن اتصال  ('+self.keys['join']+')')
         root.update_idletasks()
         install_drop(root,self.accept)
         self.draw()
@@ -310,7 +315,27 @@ class Editor(Review):
         self.drag=self.range=self.selected=self.pending=None
 
     def tools(self):
-        prerequisites.guide(self.win,self.missing)
+        prerequisites.guide(self.win,prerequisites.inspect(deep=True))
+
+    def record(self):
+        if not self.can_open or self.saving or self.recording or not self.discard():return
+        self.stop()
+        content=self.body if self.src else self.welcome
+        content.pack_forget()
+        self.top.pack_forget()
+        self.held.clear()
+        self.recording=True
+        try:
+            self.panel=recorder.Panel(self)
+            path=self.panel.run()
+        finally:
+            self.recording=False
+            self.panel=None
+            self.held.clear()
+            self.top.pack(fill='x',pady=3)
+            content.pack(fill='both',expand=True,pady=(6,0) if self.src else (14,4))
+            self.win.focus_set()
+        if path:self.accept([path],confirmed=True)
 
     def choose(self):
         if not self.can_open:return
@@ -318,15 +343,15 @@ class Editor(Review):
         p=filedialog.askopenfilename(title='انتخاب ضبط',filetypes=[('Audio',' '.join('*'+s for s in studio.EXTENSIONS)),('All','*.*')])
         if p:self.accept([p])
 
-    def accept(self,paths):
-        if not self.can_open:return
+    def accept(self,paths,confirmed=False):
+        if not self.can_open or self.recording:return
         if not paths or self.saving:return
         if len(paths)>1:
             messagebox.showinfo('تایم‌لاین','برای ویرایش، هر بار یک ضبط انتخاب کنید.')
             return
         path=Path(paths[0])
         if not path.is_file() or path.suffix.lower() not in studio.EXTENSIONS:return
-        if not self.discard():return
+        if not confirmed and not self.discard():return
         self.stop()
         self.samples=self.player=None
         if hasattr(self,'raw'):self.obsolete.append(self.raw)
@@ -402,6 +427,7 @@ class Editor(Review):
         self.modevar.set('auto')
         self.reference=interval
         self.auto=[]
+        self.data['pending']=frozenset()
         self.data['hits']=[]
         self.data['inferred']=[]
         self.cuts=mix(self.auto,self.blocked,self.manual)
@@ -410,17 +436,15 @@ class Editor(Review):
         self.refresh()
         self.begin()
 
+    def configure_keys(self):
+        shortcuts.configure(self.win,self.keys)
+        self.listen.config(text='شنیدن اتصال  ('+self.keys['join']+')')
+
     def help(self):
-        messagebox.showinfo('راهنما','روی موج بکشید، سپس «حذف محدوده» یا «نمونهٔ علامت» را بزنید.\n'
-            'برای انتخاب داخل یک برش، Shift را نگه دارید. برای برگشت به سوت از گزینه‌ها استفاده کنید.\n'
-            'C شنیدن اتصال و ادامهٔ پخش   •   Space پخش و مکث   •   کلیک روی خط زمان برای پرش\nفلش چپ و راست یا Page Up و Page Down برای جابه‌جایی نما\nفلش بالا و پایین برای تغییر سرعت   •   چرخ ماوس برای زوم\n'
-            'Q گسترش برش قبلی تا نشانگر   •   W گسترش برش بعدی تا نشانگر\n'
-            '= بزرگ‌نمایی   •   - کوچک‌نمایی   •   F بازگشت به نشانگر\n'
-            'Delete حذف محدوده   •   R لغو برش   •   M نمونهٔ علامت\n'
-            'B فیلتر بازبینی   •   F1 راهنما   •   F2 گزینه‌ها\n'
-            'Ctrl+O انتخاب فایل   •   Ctrl+S ذخیرهٔ نهایی\n'
-            'Ctrl+Z واگرد   •   Ctrl+Y انجام دوباره   •   Enter تأیید ردیف انتخابی\n'
-            'سرعت پخش فقط برای شنیدن است. فایل نهایی با سرعت طبیعی ذخیره می‌شود.')
+        messagebox.showinfo('راهنما','برای ضبط، روی «ضبط» بزنید. با کلیک روی موج محل ادامه را مشخص کنید.\n'
+            'هاشور متحرک یعنی بررسی ادامه دارد. باکس آبی مکث و قرمز برش است. خط زرد نیاز به بازبینی دارد و سبز یعنی برش پیدا یا تأیید شده است.\n'
+            'برای حذف، روی موج بکشید و «حذف محدوده» را بزنید. برای انتخاب داخل برش، Shift را نگه دارید.\n'
+            'فهرست کلیدها و امکان تغییرشان در «گزینه‌ها ← تنظیم میان‌برها» است.')
 
     def prepare_audio(self,analysis):
         self.future_audio=Future()
@@ -441,6 +465,10 @@ class Editor(Review):
             if gen!=self.generation:continue
             if event=='error':
                 if self.saving:self.ready=True
+                else:
+                    self.pending=None
+                    self.data['pending']=frozenset()
+                    self.refresh()
                 self.saving=False
                 self.audio_info.config(text='عملیات متوقف شد')
                 self.status.config(text='عملیات کامل نشد. از گزینه‌ها می‌توانید برش دستی را انتخاب کنید.',fg=RED)
@@ -459,10 +487,14 @@ class Editor(Review):
                 self.set_speed()
                 self.status.config(text='بررسی علامت‌ها…')
                 self.view(0,20)
+            elif event=='bookmarks':
+                self.data['hits']=args[0]
+                self.refresh()
             elif event=='markers':
                 self.tones=args[0]
                 self.prepare_audio(args[1])
                 self.data['hits']=list(self.tones)
+                self.data['pending']=frozenset(self.tones)
                 self.status.config(text=f'{len(self.tones)} علامت پیدا شد   •   بررسی شباهت برداشت‌ها…')
                 self.refresh()
             elif event=='progress':
@@ -525,17 +557,18 @@ class Editor(Review):
                 try:path.unlink(missing_ok=True)
                 except OSError:continue
                 self.obsolete.remove(path)
-        self.loop=self.win.after(45,self.poll)
+        self.animate_hatches()
+        self.loop=self.win.after(45 if self.playing or self.jobs or self.pending else 100,self.poll)
 
-    def proposal(self,cuts,pauses,notes,final):
+    def proposal(self,cuts,pauses,notes,final,remaining=frozenset()):
+        self.data['pending']=remaining
         self.data['inferred']=[float(n.split()[-1]) for n in notes if n.startswith('تعیین شروع برداشت بر اساس مکث در ')]
         self.auto=merged([(float(a),float(b),1) for a,b in cuts]+[(float(a),float(b),0) for a,b in pauses])
+        if final:self.ready=True
         self.reconcile()
         if final:
-            self.ready=True
             msg='آمادهٔ ذخیره' if self.mode!='auto' or self.tones else 'علامتی پیدا نشد. گفتار حفظ شد.'
             self.status.config(text=msg+'    •    برای ایجاد فایل «ذخیرهٔ نهایی» را بزنید.',fg=TEAL)
-            self.draw()
 
     def reconcile(self):
         old=self.range if self.selected is not None else None
@@ -555,6 +588,8 @@ class Editor(Review):
     def draw(self):
         self.save.config(bg=TEAL if self.ready and not self.saving else SURFACE,fg=BG)
         if self.samples is None:
+            self.hatches=[]
+            self._view_key=self._overview=None
             self.over.delete('all')
             self.canvas.delete('all')
             self.canvas.create_text(self.canvas.winfo_width()/2,self.canvas.winfo_height()/2,
@@ -571,6 +606,7 @@ class Editor(Review):
         self.follow_btn.config(state='normal',fg=TEAL if self.follow else INK)
         self.template.config(state='normal' if self.can_auto and self.range and self.selected is None else 'disabled')
         self.save.config(text='در حال ذخیره…' if self.saving else 'ذخیرهٔ نهایی',state='normal' if self.ready and not self.saving else 'disabled')
+        self.record_btn.config(state='disabled' if self.saving else 'normal')
         self.open_btn.config(state='disabled' if self.saving else 'normal')
         self.bitrates.config(state='disabled' if self.saving else 'readonly')
         self.formats.config(state='disabled' if self.saving else 'readonly')
@@ -580,9 +616,13 @@ class Editor(Review):
         if self.reference:
             l,r=self.reference
             self.canvas.create_rectangle(self.x(l),23,self.x(r),self.canvas.winfo_height()-1,outline=GOLD,width=2)
-            self.legend.config(text='علامت سفارشی   •   '+stamp(l))
-        else:self.legend.config(text='قرمز  حذف    •    زرد  سوت' if self.mode=='auto' else 'قرمز  حذف')
-        if not self.range:self.info.config(text='روی موج بکشید تا محدوده انتخاب شود. برای تنظیم برش، لبه‌های قرمز را جابه‌جا کنید.')
+        if self.data['hits']:
+            waiting=len(self.data.get('pending',()))
+            legend=(f'هاشور  بررسی ({waiting})    •    ' if waiting else '')+'زرد  بازبینی    •    آبی  مکث'
+        else:legend='قرمز  برش    •    آبی  مکث'
+        if self.reference:legend+='    •    نمونه  '+stamp(self.reference[0])
+        self.legend.config(text=legend)
+        if not self.range:self.info.config(text='روی موج بکشید تا محدوده انتخاب شود. برای تنظیم برش، لبه‌ها را جابه‌جا کنید.')
         elif self.selected is None:self.info.config(text=self.info.cget('text')+'   •   حذف یا انتخاب به‌عنوان نمونه')
         self.head()
 
@@ -769,49 +809,31 @@ class Editor(Review):
         self.apply()
 
     def transport_key(self,event):
-        code,key=event.keycode,event.keysym
-        if event.state & 0x20000:return
-        if event.state & 0x4:
-            action={79:self.choose,83:self.commit,90:lambda:self.undo(False),89:lambda:self.undo(True)}.get(code)
-            if action:
-                action()
-                return 'break'
-            return
-        if key=='F1':
-            self.help()
+        name=shortcuts.action(self.keys,event,self.recording)
+        if not name:return
+        if event.keycode in self.held and name not in ('left','right','in','out','faster','slower'):return 'break'
+        self.held.add(event.keycode)
+        if self.recording:
+            self.panel.command(name)
             return 'break'
-        if key=='F2':
-            self.menu.tk_popup(self.options.winfo_rootx(),self.options.winfo_rooty()+self.options.winfo_height())
-            return 'break'
-        if self.samples is None or self.saving:return
-        if key in ('equal','plus','KP_Add') or code in (187,107):
-            self.zoom(.6)
-            return 'break'
-        if key in ('minus','KP_Subtract') or code in (189,109):
-            self.zoom(1/.6)
-            return 'break'
-        if code in (81,87):
-            if code not in self.held:
-                self.held.add(code)
-                self.extend_cut(code==87)
-            return 'break'
-        action={70:self.locate,82:self.restore,77:self.use_selection,66:self.check_btn.invoke,
-                32:self.space,46:self.apply}.get(code)
-        if action:
-            if not self.drag:action()
-            return 'break'
-        if key in ('Left','Prior'):return self.page(-1)
-        if key in ('Right','Next'):return self.page(1)
-        if key in ('Up','Down'):
-            if 'av' not in self.missing:
-                box=self.speed_box
-                index=box.current()+(1 if key=='Up' else -1)
-                box.current(max(0,min(index,len(box['values'])-1)))
-                self.set_speed()
-            return 'break'
-        if event.keycode==67 or key in ('c','C') or event.char in ('c','C','ز'):
-            self.play('join')
-            return 'break'
+        actions={'open':self.choose,'save':self.commit,'record':self.record,'help':self.help,
+            'options':lambda:self.menu.tk_popup(self.options.winfo_rootx(),self.options.winfo_rooty()+self.options.winfo_height())}
+        if name in actions:actions[name]()
+        elif self.samples is not None and not self.saving and not self.drag:
+            if name in ('faster','slower'):
+                if 'av' not in self.missing:
+                    box=self.speed_box
+                    box.current(max(0,min(box.current()+(1 if name=='faster' else -1),len(box['values'])-1)))
+                    self.set_speed()
+            else:
+                actions={'undo':lambda:self.undo(False),'redo':lambda:self.undo(True),'play':self.space,
+                    'join':lambda:self.play('join'),'delete':self.apply,'restore':self.restore,'template':self.use_selection,
+                    'back':lambda:self.extend_cut(False),'forward':lambda:self.extend_cut(True),'filter':self.check_btn.invoke,
+                    'approve':self.approve,'locate':self.locate,'in':lambda:self.zoom(.6),'out':lambda:self.zoom(1/.6),
+                    'left':lambda:self.page(-1),'right':lambda:self.page(1),'start':lambda:self.view(0,self.span),
+                    'end':lambda:self.view(self.duration-self.span,self.span),'clear':self.clear}
+                actions[name]()
+        return 'break'
 
     def space(self,*_):
         if self.playing:self.stop()
@@ -856,7 +878,7 @@ class Editor(Review):
     def commit(self):
         if not self.ready or self.saving or self.drag:return
         if self.range and self.selected is None:
-            if not messagebox.askyesno('انتخاب آبی','محدودهٔ آبی حذف نشده است. فقط برش‌های قرمز ذخیره شوند؟'):return
+            if not messagebox.askyesno('انتخاب آبی','محدودهٔ آبی حذف نشده است. فقط برش‌ها و مکث‌های مشخص‌شده اعمال شوند؟'):return
         ext='.mp3' if self.fmt.get()=='MP3' else '.wav'
         chosen=filedialog.asksaveasfilename(parent=self.win,title='نام و محل ذخیرهٔ خروجی',
             initialdir=str(self.src.parent),initialfile=self.src.stem+' - edited'+ext,
@@ -884,6 +906,9 @@ class Editor(Review):
         return not self.dirty or messagebox.askyesno('تغییرات ذخیره نشده','ویرایش‌های ذخیره‌نشده کنار گذاشته شوند؟')
 
     def close(self):
+        if self.recording:
+            self.panel.end()
+            return
         if self.saving:
             messagebox.showinfo('ذخیرهٔ خروجی','لطفاً تا پایان ذخیره صبر کنید.')
             return

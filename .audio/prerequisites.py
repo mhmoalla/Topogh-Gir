@@ -43,7 +43,7 @@ def ffmpeg():
     except Exception:return ''
 
 
-def inspect():
+def inspect(deep=False):
     missing=set()
     try:
         import numpy as np
@@ -53,12 +53,20 @@ def inspect():
         subprocess.run([ffmpeg(),'-version'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
                        check=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
     except Exception:missing.add('ffmpeg')
+    # Keep native inference and decoding libraries out of idle/record-only sessions.
+    from importlib.util import find_spec
     try:
-        import av
-        av.filter.Filter('atempo')
+        if find_spec('av') is None:missing.add('av')
+        elif deep:
+            import av
+            av.filter.Filter('atempo')
     except Exception:missing.add('av')
     try:
-        from faster_whisper import WhisperModel, BatchedInferencePipeline
+        if 'av' in missing or any(find_spec(pkg) is None for pkg in
+                ('faster_whisper','ctranslate2','tokenizers','huggingface_hub','onnxruntime')):
+            missing.add('whisper')
+        elif deep:
+            from faster_whisper import WhisperModel, BatchedInferencePipeline
     except Exception:missing.add('whisper')
     if not model_folder():missing.add('model')
     return missing
