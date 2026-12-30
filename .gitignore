@@ -8,3 +8,12 @@
 /.audio/*
 !/.audio/*.py
 !/.audio/Portable.cs
+!/.audio/podcast.svg
+!/.audio/podcast.ico
+!/.audio/icon*.png
+!/.audio/make_icon.cjs
+!/.audio/Silero-MIT.txt
+!/vendor/
+/vendor/*
+!/vendor/tinyasr/
+/vendor/tinyasr/target/

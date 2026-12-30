@@ -11,7 +11,69 @@ try:
         ui=interface.App(r)
     else:
         import timeline, transport, numpy as np
+        assert Path(timeline.__file__).resolve().parent==Path.cwd()
         ui=timeline.Editor(r)
+        assert not ui.missing,ui.missing
+        assert ui.can_auto and ui.mode=='auto'
+        if (studio.home/'pythonw.exe').exists():
+            import av
+            for name in (sys.executable,np.__file__,av.__file__,studio.ff):
+                assert Path(name).resolve().is_relative_to(studio.home.resolve()),name
+        # Drive the editor's normal polling path without playing through speakers.
+        from unittest.mock import Mock
+        ui.samples=np.zeros(32*studio.R,'f')
+        ui.peaks=np.zeros(len(ui.samples)//256,'f')
+        ui.duration=32.
+        ui.gain=1.
+        ui.player=Mock(rate=studio.R,error=None)
+        ui.player.active.return_value=True
+        ui.view(0,8)
+        ui.play('cursor')
+        ui.zoom(.5)
+        def advance(pos):
+            ui.player.position=pos
+            r.after_cancel(ui.loop)
+            ui.poll()
+        advance(3.9)
+        assert ui.left==0.
+        advance(4.)
+        assert 0<ui.left<4 and ui.span==4
+        # Browse backwards and forwards without pulling the view back to playback.
+        ui.scrollview('moveto',0)
+        advance(5.5)
+        assert ui.left==0.
+        ui.stop()
+        ui.play('cursor')
+        advance(6.)
+        assert ui.left==0.
+        ui.scrollview('moveto',.25)
+        advance(7.)
+        assert ui.left==8.
+        advance(9.)
+        assert ui.left==8.
+        advance(12.1)
+        assert ui.left<12.1<ui.left+ui.span
+        frozen=ui.left
+        ui.drag=('new',12.1,None)
+        advance(21.)
+        assert ui.left==frozen
+        ui.drag=None
+        advance(21.3)
+        assert ui.left==frozen
+        ui.locate()
+        assert ui.left<21.<ui.left+ui.span
+        ui.over_grab=0.
+        frozen=ui.left
+        advance(25.)
+        ui.over_grab=None
+        advance(25.1)
+        assert ui.left==frozen
+        ui.locate()
+        advance(31.99)
+        assert ui.left==28.
+        advance(32.)
+        assert ui.left==28.
+        ui.stop()
         t=transport.Tempo(32000,1.5)
         signal=np.sin(np.arange(32000)*2*np.pi*440/32000).astype('f')
         y=np.concatenate(list(t.feed(signal))+list(t.feed(None)))

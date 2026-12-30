@@ -110,9 +110,9 @@ class Editor(Review):
     def __init__(self,root,missing=None):
         self.missing=prerequisites.inspect() if missing is None else set(missing)
         self.can_open=not self.missing.intersection({'numpy','ffmpeg'})
-        self.can_auto=self.can_open and not self.missing.intersection({'whisper','model'})
+        self.can_auto=self.can_open and not self.missing.intersection({'tinyasr','model'})
         self.win=root
-        root.title('تدوین پادکست    •    ۱۰٫۱۰')
+        root.title('تدوین پادکست    •    ۱۱٫۱    •    TinyASR فارسی')
         root.configure(bg=BG,padx=16,pady=12)
         root.geometry(f'{min(1180,root.winfo_screenwidth()-36)}x{min(790,root.winfo_screenheight()-95)}')
         root.minsize(820,570)
@@ -134,7 +134,6 @@ class Editor(Review):
         self.mode='auto' if self.can_auto else 'fast'
         self.reference=None
         self.over_grab=None
-        self.follow=True
         self.playing=False
         self.rate=studio.R
         self.duration=self.span=1.
@@ -192,7 +191,7 @@ class Editor(Review):
         menu.add_command(label='بازگشت به تشخیص سوت',command=lambda:self.set_reference(None))
         menu.add_command(label='تنظیم میان‌برها',command=self.configure_keys)
         menu.add_command(label='راهنما',command=self.help)
-        menu.add_command(label='پیش‌نیازها و لینک دریافت',command=self.tools)
+        menu.add_command(label='ابزارها و مدل گفتار',command=self.tools)
         if not self.can_auto:
             for i in (0,5):menu.entryconfigure(i,state='disabled')
         if not self.can_open:
@@ -201,7 +200,7 @@ class Editor(Review):
             self.welcome.destroy()
             self.welcome=tk.Frame(root,bg=PANEL)
             self.welcome.pack(fill='both',expand=True,pady=(14,4))
-            tk.Label(self.welcome,text='برای باز کردن فایل، ابتدا ابزارهای لازم را نصب کنید.',bg=PANEL,fg=INK,font=('Tahoma',13)).pack(expand=True)
+            tk.Label(self.welcome,text='فایل‌های داخلی برنامه ناقص‌اند. نسخهٔ کامل را دوباره اجرا کنید.',bg=PANEL,fg=INK,font=('Tahoma',13)).pack(expand=True)
         if self.missing:
             tk.Button(top,text='پیش‌نیازها',bg=BG,fg=GOLD,font=('Tahoma',10,'bold'),relief='flat',bd=0,
                       command=self.tools,cursor='hand2').pack(side='left',padx=4)
@@ -372,7 +371,6 @@ class Editor(Review):
         self.name.config(text=path.name if len(path.name)<31 else '…'+path.name[-28:])
         self.summary.config(text='آماده‌سازی')
         self.cursor=self.left=0.
-        self.follow=True
         self.begin(True)
 
     def begin(self,decode=False):
@@ -543,10 +541,7 @@ class Editor(Review):
             self.proposal(*self.pending)
             self.pending=None
         if self.player and self.playing:
-            self.cursor=self.player.position
-            if self.follow and not self.left<=self.cursor<=self.left+self.span:
-                self.view(self.cursor-self.span*.15,self.span)
-            else:self.head()
+            self.advance_playhead(self.player.position)
             if not self.player.active():
                 self.playing=False
                 self.toggle.config(text='▶  پخش')
@@ -603,7 +598,7 @@ class Editor(Review):
         self.template.config(fg=ACCENT)
         self.toggle.config(state='normal',bg=TEAL)
         self.listen.config(state='normal')
-        self.follow_btn.config(state='normal',fg=TEAL if self.follow else INK)
+        self.follow_btn.config(state='normal',fg=TEAL)
         self.template.config(state='normal' if self.can_auto and self.range and self.selected is None else 'disabled')
         self.save.config(text='در حال ذخیره…' if self.saving else 'ذخیرهٔ نهایی',state='normal' if self.ready and not self.saving else 'disabled')
         self.record_btn.config(state='disabled' if self.saving else 'normal')
@@ -635,13 +630,11 @@ class Editor(Review):
 
     def page(self,direction):
         if self.samples is not None:
-            self.follow=False
             self.view(self.left+direction*self.span*.9,self.span)
         return 'break'
 
     def over_start(self,e):
         if self.samples is None:return
-        self.follow=False
         t=e.x*self.duration/max(1,self.over.winfo_width())
         self.over_grab=t-self.left if self.left<=t<=self.left+self.span else self.span/2
         self.over_move(e)
@@ -650,23 +643,16 @@ class Editor(Review):
         if self.samples is not None and self.over_grab is not None:
             self.view(e.x*self.duration/max(1,self.over.winfo_width())-self.over_grab,self.span)
 
-    def scrollview(self,*args):
-        self.follow=False
-        super().scrollview(*args)
-
     def locate(self):
         if self.samples is None:return
-        self.follow=True
         self.view(self.cursor-self.span*.3,self.span)
 
     def zoom(self,factor,x=None):
         if self.samples is None:return
-        self.follow=False
         super().zoom(factor,x)
 
     def focus_cut(self,a,b,i):
         if self.saving:return
-        self.follow=False
         self.selected=i
         self.range=(a,b) if b>a else None
         if not self.playing:self.cursor=a
@@ -682,7 +668,6 @@ class Editor(Review):
         if e.y<22:
             self.seek(e)
             return
-        self.follow=False
         t=self.when(e.x)
         self.drag=None
         if not e.state&1:
@@ -725,7 +710,6 @@ class Editor(Review):
         self.drag=None
         if kind=='edge' and self.selected is not None and self.range!=old:self.apply()
         elif kind=='new' and self.range is None and not self.playing:
-            self.follow=True
             self.draw()
 
     def revise(self,old,new):
@@ -785,7 +769,6 @@ class Editor(Review):
         if self.samples is None or self.saving:return
         self.drag=None
         self.cursor=self.when(e.x)
-        self.follow=True
         if self.playing:self.player.start(self.cursor)
         self.draw()
 
@@ -871,7 +854,7 @@ class Editor(Review):
         self.cursor=start
         self.player.start(start,raw=kind=='raw')
         self.playing=True
-        self.follow=True
+        self.head()
         self.toggle.config(text='Ⅱ  مکث')
         self.canvas.focus_set()
 

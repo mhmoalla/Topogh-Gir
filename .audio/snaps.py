@@ -440,7 +440,7 @@ def auto_edit(x, words, analysis, analyze, read=None, audit=None, regions=None, 
             if partial and pending and radius<30:
                 remaining=frozenset(mark for t in pending for mark in groups[t])
                 partial(cuts,analysis[2],review,remaining)
-        notes.append(f'مدت صدای تازه پردازش‌شده با Whisper در این اجرا {regions.seconds:.2f} ثانیه')
+        notes.append(f'مدت صدای تازه پردازش‌شده با TinyASR در این اجرا {regions.seconds:.2f} ثانیه')
     return cuts, analysis, notes+review
 
 

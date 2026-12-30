@@ -412,11 +412,24 @@ class Review:
         self.save.config(state='normal' if self.initial!=self.cuts else 'disabled')
         self.head()
 
+    def advance_playhead(self,position):
+        # Only playback crossing the visible right edge can turn a page.
+        # A manual pan may have left the playhead on either side of the view.
+        previous,self.cursor=self.cursor,position
+        right=self.left+self.span
+        if (self.left<=previous<right<=position and right<self.duration-1e-8
+                and self.drag is None and getattr(self,'over_grab',None) is None
+                and not self.scroll.instate(['pressed'])):
+            self.view(position-self.span*.15,self.span)
+        else:
+            self.head()
+
     def head(self):
         c=self.canvas
         c.delete('head')
-        x=self.x(self.cursor)
-        c.create_line(x,0,x,c.winfo_height(),fill='white',tags='head')
+        if self.left<=self.cursor<=self.left+self.span+1e-8:
+            x=min(self.x(self.cursor),c.winfo_width()-1)
+            c.create_line(x,0,x,c.winfo_height(),fill='white',tags='head')
         self.clock.config(text=f'{stamp(self.cursor)}     /     {stamp(self.duration)}')
 
     def refresh(self):
@@ -634,9 +647,7 @@ class Review:
             return
         for a,b in self.sequence:
             if t<b-a:
-                self.cursor=a+t
-                if not self.left<=self.cursor<=self.left+self.span:self.view(self.cursor-self.span*.15,self.span)
-                else:self.head()
+                self.advance_playhead(a+t)
                 self.timer=self.win.after(35,self.animate)
                 return
             t-=b-a

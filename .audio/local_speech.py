@@ -38,34 +38,18 @@ class LocalSpeech:
         ready=len(spans)-len(missing)
         self.progress(*self.phase,ready,len(spans),ready)
         if missing:
-            from faster_whisper import BatchedInferencePipeline
             if self.model is None:
                 self.model=self.factory()
-            batch=BatchedInferencePipeline(self.model)
             taps=np.arange(-24,25)
             kernel=np.sinc(.46*taps)*np.hanning(49)
             kernel=(kernel/kernel.sum()).astype('f')
-            for pos in range(0,len(missing),4):
+            for pos,(a,b) in enumerate(missing,1):
                 self.checkpoint()
-                group=missing[pos:pos+4]
-                audio=[]
-                clips=[]
-                offset=0
-                for a,b in group:
-                    sound=np.convolve(x[round(a*32000):round(b*32000)],kernel,'same')[::2]
-                    audio.append(sound)
-                    clips.append(dict(start=offset/16000,end=(offset+len(sound))/16000))
-                    audio.append(np.zeros(16000,'f'))
-                    offset+=len(sound)+16000
-                    self.seconds+=b-a
-                print('Whisper windows',pos+len(group),'/',len(missing),flush=True)
-                segments,_=batch.transcribe(np.concatenate(audio),language='fa',beam_size=1,
-                    word_timestamps=True,temperature=0,clip_timestamps=clips,batch_size=2)
-                words=[w for seg in segments for w in seg.words]
-                for (a,b),clip in zip(group,clips):
-                    origin=clip['start']
-                    self.cache[str((a,b))]=[(round(a+w.start-origin,3),round(min(b,a+w.end-origin),3),w.word.strip())
-                        for w in words if origin-.02<=w.start<clip['end'] and w.end>w.start]
-                self.path.write_text(json.dumps(self.cache))
-                self.progress(*self.phase,ready+pos+len(group),len(spans),ready)
+                sound=np.convolve(x[round(a*32000):round(b*32000)],kernel,'same')[::2]
+                words=self.model.read(sound,self.checkpoint)
+                self.seconds+=b-a
+                self.cache[str((a,b))]=[(round(a+l,3),round(min(b,a+r),3),token)
+                    for l,r,token in words if 0<=l<b-a and r>l]
+                self.progress(*self.phase,ready+pos,len(spans),ready)
+            self.path.write_text(json.dumps(self.cache))
         return sorted(tuple(w) for s in spans for w in self.cache[str(s)])

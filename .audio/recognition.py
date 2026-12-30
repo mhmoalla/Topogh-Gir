@@ -77,7 +77,7 @@ def scan(x,path,selection,post,check,cache_dir,marks=None):
         for chunk in iter(lambda:f.read(1024*1024),b''):
             digest.update(chunk)
     if selection:digest.update(repr(selection).encode())
-    regions=LocalSpeech(cache_dir/(digest.hexdigest()+'.regions.json'),studio.speech_model)
+    regions=LocalSpeech(cache_dir/(digest.hexdigest()+'.tiny-fa-v1.regions.json'),studio.speech_model)
     regions.checkpoint=check
     regions.progress=lambda *v:post('progress',*v)
     def partial(cuts,pauses,notes,remaining):

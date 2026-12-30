@@ -5,7 +5,27 @@ using System.Diagnostics;
 using System.Windows.Forms;
 using System.Reflection;
 
+[assembly: AssemblyVersion("11.1.0.0")]
+[assembly: AssemblyTitle("Podcast TinyASR")]
 class Podcast {
+    static bool HasTools(string folder) {
+        if (!Directory.Exists(Path.Combine(folder,"asr","numpy")) ||
+            !Directory.Exists(Path.Combine(folder,"asr","av")) ||
+            !Directory.Exists(Path.Combine(folder,"imageio_ffmpeg","binaries"))) return false;
+#if VOICE_ONLY
+        return true;
+#else
+        string model = Path.Combine(folder,"model");
+        string engine = Path.Combine(folder,"tinyasr.dll");
+        if (!File.Exists(Path.Combine(folder,"pythonw.exe"))) {
+            if (!Directory.Exists(model)) model = Path.Combine(Path.GetDirectoryName(folder),".android-build");
+            if (!File.Exists(engine)) engine = Path.Combine(folder,"tiny-build","tinyasr.dll");
+        }
+        return File.Exists(engine) && File.Exists(Path.Combine(model,"fa.tzf.gz")) &&
+               File.Exists(Path.Combine(model,"silero_vad.onnx.gz"));
+#endif
+    }
+
     [STAThread]
     static int Main(string[] args) {
         bool check = args.Length == 1 && args[0] == "--check";
@@ -22,55 +42,43 @@ class Podcast {
                 try { Directory.Move(stage,root); }
                 catch (IOException) { if (!Directory.Exists(root)) throw; }
             }
+            #if !STANDALONE
             // The light build carries the editor code only. Use either
             // the adjacent project assets or a previously unpacked runtime.
-            string assets = root;
-            string python = Path.Combine(root,"pythonw.exe");
-            if (!File.Exists(python)) {
+            string assets = null;
+            string python = null;
+            foreach (string dir in Directory.GetDirectories(Path.GetDirectoryName(root))) {
+                Guid id;
+                if (!Guid.TryParseExact(Path.GetFileName(dir),"N",out id)) continue;
+                if (File.Exists(Path.Combine(dir,"pythonw.exe")) && HasTools(dir)) {
+                    assets = dir;
+                    python = Path.Combine(dir,"pythonw.exe");
+                    break;
+                }
+            }
+            if (python == null) {
                 string adjacent = Path.Combine(Path.GetDirectoryName(app.Location),".audio");
                 string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Programs","Python","Python314","pythonw.exe");
-                if (File.Exists(installed) && Directory.Exists(Path.Combine(adjacent,"asr")) &&
-                    Directory.Exists(Path.Combine(adjacent,"imageio_ffmpeg"))
-#if !VOICE_ONLY
-                    &&
-                    Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    ".cache","huggingface","hub","models--Systran--faster-whisper-small","snapshots"))
-#endif
-                    ) {
-                    python = installed;
-                    assets = adjacent;
-                } else {
-                    foreach (string dir in Directory.GetDirectories(Path.GetDirectoryName(root))) {
-                        if (File.Exists(Path.Combine(dir,"pythonw.exe")) &&
-#if VOICE_ONLY
-                            Directory.Exists(Path.Combine(dir,"imageio_ffmpeg")) &&
-#else
-                            File.Exists(Path.Combine(dir,"model","model.bin")) &&
-#endif
-                            Directory.Exists(Path.Combine(dir,"asr"))) {
-                            assets = dir;
-                            python = Path.Combine(dir,"pythonw.exe");
-                            break;
-                        }
-                    }
-                }
-                if (!File.Exists(python)) {
+                if (HasTools(adjacent)) {
                     string[] candidates = {installed,
                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Python314","pythonw.exe"),
                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Python","pythoncore-3.14-64","pythonw.exe")};
                     foreach (string candidate in candidates) {
-                        if (File.Exists(candidate)) { python=candidate; assets=Directory.Exists(adjacent) ? adjacent : root; break; }
+                        if (File.Exists(candidate)) { python=candidate; assets=adjacent; break; }
                     }
                 }
             }
-            if (!File.Exists(python)) {
-                if (!check && MessageBox.Show("برای اجرای برنامه، پایتون ۳٫۱۴ نسخهٔ ۶۴ بیتی همراه با Tcl/Tk و pip لازم است. صفحهٔ دریافت باز شود؟",
-                    "Podcast Light",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button1,
-                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading)==DialogResult.Yes)
-                    Process.Start("https://www.python.org/downloads/windows/");
+            if (python == null) {
+                if (!check) MessageBox.Show("این نسخهٔ سبک به ابزارهای قبلی نیاز دارد. یک بار نسخهٔ کامل ۱۱٫۰ را روی همین حساب ویندوز اجرا کنید و سپس نسخهٔ سبک را باز کنید.",
+                    "Podcast Light",MessageBoxButtons.OK,MessageBoxIcon.Information,MessageBoxDefaultButton.Button1,
+                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
                 return 101;
             }
+            #else
+            string assets = root;
+            string python = Path.Combine(root,"pythonw.exe");
+            #endif
             #if VOICE_ONLY
             string script = check ? "check_runtime.py" : "interface.py";
 #else
@@ -81,6 +89,7 @@ class Podcast {
             start.WorkingDirectory = root;
             start.UseShellExecute = false;
             start.EnvironmentVariables["PODCAST_ASSETS"] = assets;
+            start.EnvironmentVariables.Remove("PODCAST_VOICE_ONLY");
 #if VOICE_ONLY
             start.EnvironmentVariables["PODCAST_VOICE_ONLY"] = "1";
 #endif

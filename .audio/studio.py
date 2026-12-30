@@ -6,10 +6,10 @@ os.environ['HF_HUB_OFFLINE']='1'
 import numpy as np
 ff=prerequisites.ffmpeg()
 def speech_model():
- from faster_whisper import WhisperModel
- path=prerequisites.model_folder()
- if path is None:raise FileNotFoundError('مدل Whisper Small پیدا نشد. راهنمای پیش‌نیازها را ببینید.')
- return WhisperModel(str(path),device='cpu',compute_type='int8',cpu_threads=4)
+ from tiny_speech import Persian
+ folder=prerequisites.model_folder()
+ if folder is None:raise FileNotFoundError('بستهٔ فارسی TinyASR پیدا نشد.')
+ return Persian(prerequisites.engine_folder(),folder)
 
 def retry_reader():
  model=None
@@ -20,17 +20,12 @@ def retry_reader():
   taps=np.arange(-24,25)
   kernel=np.sinc(.46*taps)*np.hanning(49)
   samples=np.convolve(clip,kernel/kernel.sum(),'same')[::2].astype('f')
-  segments,_=model.transcribe(samples,language='fa',beam_size=2,word_timestamps=True,condition_on_previous_text=False,temperature=0)
-  return [(w.start,w.end,w.word.strip()) for seg in segments for w in seg.words]
+  return model.read(samples)
  return read
 
 def transcribe(src,batch=False):
- model=speech_model()
- if batch:
-  from faster_whisper import BatchedInferencePipeline
-  model=BatchedInferencePipeline(model)
- seg,_=model.transcribe(np.frombuffer(sp.check_output([ff,"-v","error","-i",str(src),"-ac","1","-ar","16000","-f","f32le","-"],creationflags=sp.CREATE_NO_WINDOW),dtype="<f").copy(),language='fa',beam_size=1 if batch else 2,word_timestamps=True,condition_on_previous_text=False,temperature=0,**({'batch_size':4} if batch else {}))
- return [(round(w.start,2),round(w.end,2),w.word.strip()) for s in seg for w in s.words]
+ samples=np.frombuffer(sp.check_output([ff,"-v","error","-i",str(src),"-ac","1","-ar","16000","-f","f32le","-"],creationflags=sp.CREATE_NO_WINDOW),dtype="<f")
+ return speech_model().read(samples)
 import re,difflib,winsound
 R=32000
 OUT=44100  # delivery sample rate for WAV/MP3; editing still runs at R
@@ -292,7 +287,7 @@ def process(src,mode,output,*,suffix='mp3',directory=None,bitrate=128,output_ste
      from snaps import auto_edit
      from local_speech import LocalSpeech
      audit=[]
-     regions=LocalSpeech(cache_dir/(key+'.regions.json'),speech_model)
+     regions=LocalSpeech(cache_dir/(key+'.tiny-fa-v1.regions.json'),speech_model)
      regions.checkpoint=checkpoint
      regions.progress=speech_progress
      cuts,(ref,gaps,pauses,breaths),notes=auto_edit(x,[],(ref,gaps,pauses,breaths),analyze,audit=audit,regions=regions,override=override,selected_tones=plan.get("tones") if plan else None)
@@ -300,9 +295,9 @@ def process(src,mode,output,*,suffix='mp3',directory=None,bitrate=128,output_ste
      if len(gaps) and gaps[-1,1]>=len(x)/R-.03 and gaps[-1,1]-gaps[-1,0]>.8:
       pauses.append((gaps[-1,0]+.31,len(x)/R))
     else:
-     cache=cache_dir/(key+'.json')
+     cache=cache_dir/(key+'.tiny-fa-v1.json')
      if not cache.exists():
-      print('Whisper | Persian speech analysis...',flush=True)
+      print('TinyASR | Persian speech analysis...',flush=True)
       cache.write_text(json.dumps(transcribe(src)))
      items=suggest(json.loads(cache.read_text()),gaps)
      if items:cuts=review(x,items,src,ref)

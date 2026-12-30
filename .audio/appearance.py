@@ -1,5 +1,6 @@
 """Shared visual styles and start panel. No external fonts or image dependencies."""
 import math
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
@@ -41,11 +42,10 @@ def install(win):
     style.configure('Treeview.Heading',background=SURFACE,foreground=MUTED,font=('Tahoma',9,'bold'),
         relief='flat',padding=5,bordercolor=SURFACE,lightcolor=SURFACE,darkcolor=SURFACE)
     style.map('Treeview.Heading',background=[('active',SURFACE)])
-    icon=tk.PhotoImage(width=32,height=32)
-    for i,h in enumerate((4,9,14,7,11,5)):
-        icon.put(TEAL if i<3 else ACCENT,to=(2+i*5,16-h,5+i*5,16+h))
-    win.iconphoto(True,icon)
-    win.logo=icon
+    win.icons=[tk.PhotoImage(master=win,file=str(Path(__file__).with_name(f'icon{size}.png')))
+               for size in (16,32,48,64)]
+    win.iconphoto(True,*win.icons)
+    win.logo=win.icons[1]
 
 
 def button(frame,title,cmd,primary=False,side='right'):
